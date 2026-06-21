@@ -38,6 +38,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import sys
 import zlib
 
@@ -99,6 +100,90 @@ def encode(packet: dict, password: str = DEFAULT_PASSWORD,
     return prefix + base64.b64encode(ct).decode("ascii")
 
 
+# --- importability ---------------------------------------------------------
+# GameSir's app has an export/import asymmetry: its exporter (buildDiff) writes
+# any field present in your live profile, but its importer (validateDiffStrict)
+# REJECTS any field not in a fixed base template -- so codes carrying e.g. the
+# G7 Pro's upper paddles (FL2/FR2) or antiJitter import as "invalid profile
+# contents". base_model.json (bundled) is that template; the helpers below strip
+# a diff to only what the importer accepts. See KNOWN_ISSUES.md.
+
+_BASE_MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "base_model.json")
+
+
+def load_base_model(path: str = _BASE_MODEL_PATH) -> dict:
+    """Load the bundled default-profile template the importer validates against."""
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _jstype(v):
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, (int, float)):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    return "object"
+
+
+def _filter_to_template(template, diff, path=""):
+    """Keep only diff keys the importer accepts; return (kept, removed_paths).
+
+    Mirrors the app's validateDiffStrict: a key survives only if it exists in the
+    template with a compatible type (objects recurse, arrays stay, primitives must
+    match JS typeof). Whatever is dropped is exactly what the importer rejects.
+    """
+    kept, removed = {}, []
+    if not isinstance(diff, dict):
+        return diff, removed
+    for k, v in diff.items():
+        here = path + k
+        if not (isinstance(template, dict) and k in template):
+            removed.append(here)
+            continue
+        t = template[k]
+        if isinstance(t, dict):
+            if isinstance(v, dict):
+                sub, rem = _filter_to_template(t, v, here + ".")
+                removed += rem
+                if sub:
+                    kept[k] = sub
+            else:
+                removed.append(here)
+        elif isinstance(t, list):
+            if isinstance(v, list):
+                kept[k] = v
+            else:
+                removed.append(here)
+        elif isinstance(v, (dict, list)):
+            removed.append(here)
+        elif t is None or v is None or _jstype(t) == _jstype(v):
+            kept[k] = v
+        else:
+            removed.append(here)
+    return kept, removed
+
+
+def make_importable(packet: dict, base_model: dict = None):
+    """Strip a packet's diff to only fields GameSir's importer accepts.
+
+    Returns ``(new_packet, removed_paths)``. The removed fields are the ones you
+    re-add by hand in the app after importing (e.g. FL2/FR2 paddle maps).
+    """
+    if base_model is None:
+        base_model = load_base_model()
+    out = dict(packet)
+    diff = packet.get("diff", packet)
+    filtered, removed = _filter_to_template(base_model, diff)
+    if "diff" in packet:
+        out["diff"] = filtered
+    else:
+        out = filtered
+    return out, removed
+
+
 def _main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="gamesir_codec",
@@ -115,6 +200,9 @@ def _main(argv=None) -> int:
     e = sub.add_parser("encode", help="JSON -> GAMESIR: code")
     e.add_argument("json", nargs="?", help="path to a JSON file (or stdin)")
     e.add_argument("-o", "--output", help="write the code here (default: stdout)")
+    e.add_argument("--importable", action="store_true",
+                   help="strip fields GameSir's importer rejects (e.g. FL2/FR2 "
+                        "paddles, antiJitter); removed fields are listed on stderr")
 
     a = p.parse_args(argv)
     try:
@@ -125,7 +213,15 @@ def _main(argv=None) -> int:
                               ensure_ascii=False)
         else:
             raw = open(a.json, encoding="utf-8").read() if a.json else sys.stdin.read()
-            text = encode(json.loads(raw), a.password)
+            packet = json.loads(raw)
+            if a.importable:
+                packet, removed = make_importable(packet)
+                if removed:
+                    print("note: stripped %d field(s) the app's importer would "
+                          "reject (re-add them in-app):" % len(removed), file=sys.stderr)
+                    for r in removed:
+                        print("  - " + r, file=sys.stderr)
+            text = encode(packet, a.password)
     except Exception as ex:  # noqa: BLE001 - surface a clean message to the CLI
         print(f"error: {ex}", file=sys.stderr)
         return 1

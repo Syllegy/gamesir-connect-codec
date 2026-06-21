@@ -89,3 +89,17 @@ controller, then deep-merges `diff` onto that controller's default profile.
 
 Field names and value scales mirror the app's internal Vuex model; treat this
 list as illustrative rather than exhaustive.
+
+## Import validation (and an app bug)
+
+On import, the app runs `validateDiffStrict(defaultModel, diff)`: every key in the
+diff must exist in the default-profile model (recursively, with a matching JS
+type), or it throws `DiffUnknownField`. Export, however, uses `buildDiff`, which
+**keeps** keys that are in your live profile but not in the default model.
+
+Those two policies disagree, and the default model the share-code path uses (the
+`fc` literal) omits some real device fields — notably the G7 Pro's upper paddles
+`FL2`/`FR2` and `Sticks.*.advanceMap.antiJitter`. The result: the app exports
+codes its own importer rejects as *"invalid profile contents."* See
+[KNOWN_ISSUES.md](KNOWN_ISSUES.md); `encode --importable` filters a diff down to
+what the importer accepts.

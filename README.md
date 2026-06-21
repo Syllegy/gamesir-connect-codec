@@ -43,6 +43,10 @@ pbpaste | python gamesir_codec.py decode          # macOS; use clip/xclip elsewh
 # encode JSON back into a code
 python gamesir_codec.py encode profile.json
 python gamesir_codec.py encode profile.json -o code.txt
+
+# strip fields GameSir's importer rejects (e.g. G7 Pro FL2/FR2 paddles) so the
+# code actually imports; removed fields are printed so you can re-add them in-app
+python gamesir_codec.py encode profile.json --importable
 ```
 
 ### As a library
@@ -93,6 +97,15 @@ GAMESIR: + base64( AES-256-CBC( base64( gzip( JSON ) ) ) )
 Key and IV come from OpenSSL's `EVP_BytesToKey(MD5, password, no salt)`, which is
 what Node's legacy `crypto.createCipher('aes-256-cbc', password)` uses under the
 hood. Full write-up in [FORMAT.md](FORMAT.md).
+
+## Known limitations
+
+GameSir Connect's *importer* rejects share codes that contain fields outside its
+base profile template — **including codes the app itself exported**. On the G7 Pro
+the upper paddles (`FL2`/`FR2`) trigger this, so a straight re-import fails with
+*"invalid profile contents."* Use `encode --importable` to strip those fields (it
+prints what it removed so you can re-add them in‑app). Full write‑up, root cause,
+and an app‑only repro: [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## License
 
